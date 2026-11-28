@@ -199,8 +199,11 @@ function Get-GameStatus {
 function Get-ScriptParams($path) {
     $head = ''
     try { $head = (Get-Content -LiteralPath $path -TotalCount 80 -ErrorAction SilentlyContinue) -join "`n" } catch { }
+    $gameArg = ''
+    if ($head -match '\$Game\b') { $gameArg = '-Game' }
+    elseif ($head -match '\$Exe\b') { $gameArg = '-Exe' }
     [ordered]@{
-        game    = if ($head -match '\$Game\b') { '-Game' } elseif ($head -match '\$Exe\b') { '-Exe' } else { '' }
+        game    = $gameArg
         mip     = [bool]($head -match '\$MipDrop\b')
         buffers = [bool]($head -match '\$CardBuffersMB\b')
         windows = [bool]($head -match '\$CardWindowsMB\b')
