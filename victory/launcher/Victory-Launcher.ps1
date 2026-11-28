@@ -1,0 +1,441 @@
+﻿<#
+    Victory Launcher — локальный хост интерфейса.
+
+    Поднимает HTTP-сервер на 127.0.0.1 (порт выбирается свободный), отдаёт
+    index.html и небольшой API, затем открывает страницу в Edge или Chrome
+    в режиме приложения. Ничего не устанавливает: нужен только PowerShell 5.1
+    и браузер на Chromium, оба есть в Windows 10 и 11.
+
+    Сервер слушает через TcpListener, а не HttpListener: второму нужна
+    регистрация адреса правами администратора, первому — нет.
+
+    Параметры:
+      -Root   папка слоя VIctory (где лежат scripts\play-3070.ps1)
+      -Game   путь к исполняемому файлу игры
+      -NoOpen не открывать браузер (для отладки: адрес печатается в консоль)
+#>
+
+[CmdletBinding()]
+param(
+    [string]$Root,
+    [string]$Game,
+    [switch]$NoOpen
+)
+
+$ErrorActionPreference = 'Stop'
+try {
+    # Консоль Windows по умолчанию однобайтовая: без этого русский текст в
+    # сообщениях превращается в мусор.
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $OutputEncoding = [Text.Encoding]::UTF8
+} catch { }
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# ─────────────────────────── настройки ───────────────────────────
+
+$stateFile = Join-Path $here 'launcher-state.json'
+
+$default = [ordered]@{
+    root      = ''
+    game      = ''
+    profile   = 'Авто'
+    dlssFg    = $true
+    prewarm   = $true
+    rayTracing = $false
+    console   = 'series-s'
+}
+
+function Read-State {
+    if (Test-Path -LiteralPath $script:stateFile) {
+        try {
+            $raw = Get-Content -LiteralPath $script:stateFile -Raw -Encoding UTF8
+            $obj = $raw | ConvertFrom-Json
+            $out = [ordered]@{}
+            foreach ($k in $script:default.Keys) {
+                $out[$k] = if ($null -ne $obj.$k) { $obj.$k } else { $script:default[$k] }
+            }
+            return $out
+        } catch { }
+    }
+    $copy = [ordered]@{}
+    foreach ($k in $script:default.Keys) { $copy[$k] = $script:default[$k] }
+    return $copy
+}
+
+function Write-State($s) {
+    try {
+        ($s | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $script:stateFile -Encoding UTF8
+    } catch { }
+}
+
+$state = Read-State
+if ($Root) { $state.root = $Root }
+if ($Game) { $state.game = $Game }
+
+# Если папка слоя не задана — пробуем ту, что на уровень выше скрипта.
+if (-not $state.root) {
+    $guess = Split-Path -Parent $here
+    if (Test-Path -LiteralPath (Join-Path $guess 'scripts\play-3070.ps1')) { $state.root = $guess }
+}
+
+# Путь к игре — вытащим из Play-GTA6.cmd, если он уже настроен.
+if (-not $state.game -and $state.root) {
+    $cmdFile = Join-Path $state.root 'Play-GTA6.cmd'
+    if (Test-Path -LiteralPath $cmdFile) {
+        $line = Get-Content -LiteralPath $cmdFile | Where-Object { $_ -match '^\s*set\s+"GAME=' } | Select-Object -First 1
+        if ($line) { $state.game = (($line -split '=', 2)[1]).TrimEnd('"') }
+    }
+}
+
+# ─────────────────────────── железо ───────────────────────────
+
+function Get-Hardware {
+    $gpuName = ''
+    $vramGB  = 0
+    try {
+        $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        foreach ($k in (Get-ChildItem $key -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+            $q = $p.'HardwareInformation.qwMemorySize'
+            if (($q -is [int64] -or $q -is [int] -or $q -is [uint64]) -and [uint64]$q -gt 0) {
+                $gb = [math]::Round([uint64]$q / 1GB, 1)
+                if ($gb -gt $vramGB) {
+                    $vramGB = $gb
+                    if ($p.DriverDesc) { $gpuName = [string]$p.DriverDesc }
+                }
+            }
+        }
+    } catch { }
+
+    if (-not $gpuName) {
+        try {
+            $c = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+                 Sort-Object -Property AdapterRAM -Descending | Select-Object -First 1
+            if ($c) { $gpuName = [string]$c.Name }
+        } catch { }
+    }
+
+    $ramGB = 0; $cpu = ''; $cores = 0
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs) { $ramGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) }
+        $pr = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pr) { $cpu = ([string]$pr.Name).Trim(); $cores = [int]$pr.NumberOfLogicalProcessors }
+    } catch { }
+
+    # Профиль по видеопамяти — те же пороги, что в наших скриптах.
+    $buffers = 1024; $windows = 512; $mip = 1; $tier = '8 ГБ'
+    if     ($vramGB -ge 15) { $buffers = 2048; $windows = 1024; $mip = 0; $tier = '16 ГБ' }
+    elseif ($vramGB -ge 11) { $buffers = 2048; $windows = 1024; $mip = 0; $tier = '12 ГБ' }
+    elseif ($vramGB -ge 7.5){ $buffers = 1024; $windows = 512;  $mip = 0; $tier = '8 ГБ'  }
+    elseif ($vramGB -ge 5.5){ $buffers = 1024; $windows = 512;  $mip = 1; $tier = '6 ГБ'  }
+    else                    { $buffers = 512;  $windows = 256;  $mip = 2; $tier = 'мало'  }
+    if     ($ramGB -ge 24) { $windows = [Math]::Max($windows, 1024) }
+    elseif ($ramGB -lt 14) { $windows = [Math]::Min($windows, 256) }
+
+    $streamline = $false
+    if ($script:state.root) {
+        $streamline = Test-Path -LiteralPath (Join-Path $script:state.root 'streamline\sl.interposer.dll')
+    }
+
+    $exe = ''
+    if ($script:state.root) {
+        foreach ($cand in @('target\release\victory.exe', 'victory.exe')) {
+            $p = Join-Path $script:state.root $cand
+            if (Test-Path -LiteralPath $p) { $exe = $p; break }
+        }
+    }
+
+    [ordered]@{
+        gpu        = $gpuName
+        vramGB     = $vramGB
+        cpu        = $cpu
+        cores      = $cores
+        ramGB      = $ramGB
+        tier       = $tier
+        buffers    = $buffers
+        windows    = $windows
+        mipDrop    = $mip
+        streamline = $streamline
+        exe        = $exe
+        root       = $script:state.root
+        game       = $script:state.game
+        gameOk     = [bool]($script:state.game -and (Test-Path -LiteralPath $script:state.game))
+    }
+}
+
+# ─────────────────────── состояние игры ───────────────────────
+
+function Get-GameStatus {
+    $p = $null
+    try {
+        $p = Get-Process victory -ErrorAction SilentlyContinue |
+             Where-Object { $_.MainWindowTitle } | Select-Object -First 1
+    } catch { }
+    if (-not $p) {
+        $any = $null
+        try { $any = Get-Process victory -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }
+        return [ordered]@{ running = [bool]$any; fps = 0; ms = 0; draws = 0; title = '' }
+    }
+    $t = $p.MainWindowTitle
+    $fps = 0; $ms = 0; $draws = 0
+    if ($t -match '([\d.]+)\s*FPS\s*\|\s*([\d.]+)\s*ms\s*\|\s*(\d+)\s*draws') {
+        $fps = [double]$matches[1]; $ms = [double]$matches[2]; $draws = [int]$matches[3]
+    }
+    [ordered]@{ running = $true; fps = $fps; ms = $ms; draws = $draws; title = $t }
+}
+
+# ─────────────────────────── запуск ───────────────────────────
+
+$script:lastLaunch = ''
+
+function Start-Game($s) {
+    if (-not $s.root)  { return @{ ok = $false; message = 'Не задана папка слоя VIctory.' } }
+    if (-not $s.game -or -not (Test-Path -LiteralPath $s.game)) {
+        return @{ ok = $false; message = 'Не найден исполняемый файл игры. Укажите путь в настройках.' }
+    }
+    $playScript = Join-Path $s.root 'scripts\play-3070.ps1'
+    if (-not (Test-Path -LiteralPath $playScript)) {
+        return @{ ok = $false; message = "Не найден $playScript" }
+    }
+    try { if (Get-Process victory -ErrorAction SilentlyContinue) {
+        return @{ ok = $false; message = 'victory.exe уже запущен.' }
+    } } catch { }
+
+    $hw = Get-Hardware
+    $tier = if ($s.profile -eq 'Авто') { $hw.tier } else { $s.profile }
+    $buffers = $hw.buffers; $windows = $hw.windows; $mip = $hw.mipDrop
+    switch ($tier) {
+        '8 ГБ'  { $buffers = 1024; $windows = 512;  $mip = 0 }
+        '12 ГБ' { $buffers = 2048; $windows = 1024; $mip = 0 }
+        '16 ГБ' { $buffers = 2048; $windows = 1024; $mip = 0 }
+    }
+
+    # Пути берём в кавычки сами: в них бывают пробелы, а Start-Process
+    # экранирует элементы массива не всегда предсказуемо.
+    $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Game "{1}" -MipDrop {2} -CardBuffersMB {3} -CardWindowsMB {4} -Console {5}' -f `
+        $playScript, $s.game, $mip, $buffers, $windows, $s.console
+    if ($s.dlssFg -and $hw.streamline) { $argLine += ' -DlssFg' }
+    if ($s.prewarm)                    { $argLine += ' -Prewarm' }
+    if ($s.rayTracing)                 { $argLine += ' -RayTracing' }
+
+    $script:lastLaunch = 'powershell ' + $argLine
+    try {
+        Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WorkingDirectory $s.root | Out-Null
+        return @{ ok = $true; message = 'Запуск начат.'; command = $script:lastLaunch }
+    } catch {
+        return @{ ok = $false; message = "Не удалось запустить: $($_.Exception.Message)" }
+    }
+}
+
+# ─────────────────────── журнал последнего запуска ───────────────────────
+
+function Get-LastLog($take = 60) {
+    if (-not $state.root) { return @() }
+    $dir = Join-Path $state.root 'runs'
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    $f = Get-ChildItem -LiteralPath $dir -Filter '*.log' -ErrorAction SilentlyContinue |
+         Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $f) { return @() }
+    try {
+        return @(Get-Content -LiteralPath $f.FullName -Tail $take -ErrorAction SilentlyContinue)
+    } catch { return @() }
+}
+
+# ─────────────────────────── HTTP ───────────────────────────
+
+$mime = @{
+    '.html' = 'text/html; charset=utf-8'
+    '.css'  = 'text/css; charset=utf-8'
+    '.js'   = 'application/javascript; charset=utf-8'
+    '.json' = 'application/json; charset=utf-8'
+    '.svg'  = 'image/svg+xml'
+    '.png'  = 'image/png'
+    '.webp' = 'image/webp'
+    '.ico'  = 'image/x-icon'
+}
+
+function Send-Response($stream, [int]$code, [string]$type, [byte[]]$body, [switch]$NoCache) {
+    $status = switch ($code) { 200 { 'OK' } 404 { 'Not Found' } 405 { 'Method Not Allowed' } default { 'OK' } }
+    $head = "HTTP/1.1 $code $status`r`n"
+    $head += "Content-Type: $type`r`n"
+    $head += "Content-Length: $($body.Length)`r`n"
+    $head += "Cache-Control: no-store`r`n"
+    $head += "Connection: close`r`n`r`n"
+    $hb = [Text.Encoding]::ASCII.GetBytes($head)
+    $stream.Write($hb, 0, $hb.Length)
+    if ($body.Length) { $stream.Write($body, 0, $body.Length) }
+    $stream.Flush()
+}
+
+function Send-Json($stream, $obj) {
+    $json = $obj | ConvertTo-Json -Depth 6 -Compress
+    Send-Response $stream 200 'application/json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($json))
+}
+
+$listener = New-Object System.Net.Sockets.TcpListener -ArgumentList @([System.Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$port = ([System.Net.IPEndPoint]$listener.Server.LocalEndPoint).Port
+$url = "http://127.0.0.1:$port/"
+
+Write-Host ''
+Write-Host '  Victory Launcher' -ForegroundColor Magenta
+Write-Host "  интерфейс: $url" -ForegroundColor DarkGray
+Write-Host '  окно лаунчера закроется вместе с этим окном' -ForegroundColor DarkGray
+Write-Host ''
+
+# ─────────────────────── открыть браузер ───────────────────────
+
+function Open-AppWindow($address) {
+    # ${env:ProgramFiles(x86)} в фигурных скобках: без них имя переменной
+    # обрывается на открывающей скобке.
+    $pf86 = ${env:ProgramFiles(x86)}
+    $candidates = @(
+        (Join-Path $pf86 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $pf86 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path -LiteralPath $c)) {
+            $profileDir = Join-Path $env:TEMP 'victory-launcher-profile'
+            Start-Process -FilePath $c -ArgumentList @(
+                "--app=$address",
+                "--user-data-dir=$profileDir",
+                '--window-size=1240,900',
+                '--no-first-run',
+                '--disable-features=Translate,PrivacySandboxSettings4'
+            ) | Out-Null
+            return $true
+        }
+    }
+    try { Start-Process $address | Out-Null; return $true } catch { return $false }
+}
+
+if (-not $NoOpen) {
+    if (-not (Open-AppWindow $url)) {
+        Write-Host "  не нашёл браузер — откройте вручную: $url" -ForegroundColor Yellow
+    }
+}
+
+# ─────────────────────────── цикл ───────────────────────────
+
+$running = $true
+try {
+    while ($running) {
+        $client = $listener.AcceptTcpClient()
+        $client.ReceiveTimeout = 5000
+        $client.SendTimeout = 15000
+        $stream = $client.GetStream()
+        try {
+            # Заголовки читаем побайтно до пустой строки: тело может быть любым.
+            $buf = New-Object System.Collections.Generic.List[byte]
+            $one = New-Object byte[] 1
+            $headerEnd = $false
+            while (-not $headerEnd) {
+                $n = $stream.Read($one, 0, 1)
+                if ($n -le 0) { break }
+                $buf.Add($one[0])
+                if ($buf.Count -ge 4) {
+                    $c = $buf.Count
+                    if ($buf[$c-4] -eq 13 -and $buf[$c-3] -eq 10 -and $buf[$c-2] -eq 13 -and $buf[$c-1] -eq 10) {
+                        $headerEnd = $true
+                    }
+                }
+            }
+            if (-not $headerEnd) { continue }
+
+            $headText = [Text.Encoding]::ASCII.GetString($buf.ToArray())
+            $lines = $headText -split "`r`n"
+            $parts = $lines[0] -split ' '
+            $method = $parts[0]
+            $path = if ($parts.Count -gt 1) { $parts[1] } else { '/' }
+            $path = ($path -split '\?')[0]
+
+            $len = 0
+            foreach ($l in $lines) {
+                if ($l -match '^(?i)content-length:\s*(\d+)') { $len = [int]$matches[1] }
+            }
+            $bodyText = ''
+            if ($len -gt 0) {
+                $bb = New-Object byte[] $len
+                $got = 0
+                while ($got -lt $len) {
+                    $r = $stream.Read($bb, $got, $len - $got)
+                    if ($r -le 0) { break }
+                    $got += $r
+                }
+                $bodyText = [Text.Encoding]::UTF8.GetString($bb, 0, $got)
+            }
+
+            switch -Regex ($path) {
+
+                '^/api/hw$' {
+                    Send-Json $stream (Get-Hardware)
+                    break
+                }
+
+                '^/api/status$' {
+                    $st = Get-GameStatus
+                    $st['lastLaunch'] = $script:lastLaunch
+                    Send-Json $stream $st
+                    break
+                }
+
+                '^/api/settings$' {
+                    if ($method -eq 'POST' -and $bodyText) {
+                        try {
+                            $in = $bodyText | ConvertFrom-Json
+                            foreach ($k in @($script:default.Keys)) {
+                                if ($null -ne $in.$k) { $script:state[$k] = $in.$k }
+                            }
+                            Write-State $script:state
+                        } catch { }
+                    }
+                    Send-Json $stream $script:state
+                    break
+                }
+
+                '^/api/launch$' {
+                    $res = Start-Game $script:state
+                    Send-Json $stream $res
+                    break
+                }
+
+                '^/api/log$' {
+                    Send-Json $stream @{ lines = @(Get-LastLog 80) }
+                    break
+                }
+
+                '^/api/quit$' {
+                    Send-Json $stream @{ ok = $true }
+                    $running = $false
+                    break
+                }
+
+                default {
+                    $rel = $path.TrimStart('/')
+                    if (-not $rel) { $rel = 'index.html' }
+                    $rel = $rel -replace '\.\.', ''
+                    $file = Join-Path $here $rel
+                    if (Test-Path -LiteralPath $file -PathType Leaf) {
+                        $ext = [IO.Path]::GetExtension($file).ToLower()
+                        $type = if ($mime.ContainsKey($ext)) { $mime[$ext] } else { 'application/octet-stream' }
+                        Send-Response $stream 200 $type ([IO.File]::ReadAllBytes($file))
+                    } else {
+                        Send-Response $stream 404 'text/plain; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes('нет такого файла'))
+                    }
+                }
+            }
+        } catch {
+            Write-Host "  ошибка запроса: $($_.Exception.Message)" -ForegroundColor DarkYellow
+        } finally {
+            try { $stream.Close() } catch { }
+            try { $client.Close() } catch { }
+        }
+    }
+} finally {
+    $listener.Stop()
+    Write-Host '  лаунчер остановлен' -ForegroundColor DarkGray
+}
