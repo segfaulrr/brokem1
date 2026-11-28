@@ -199,7 +199,9 @@ function Find-Runner($root) {
     if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play3070'; path = $c; name = 'scripts\play-3070.ps1' } }
     $c = Join-Path $root 'scripts\play.ps1'
     if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play'; path = $c; name = 'scripts\play.ps1' } }
-    $cmd = Get-ChildItem -LiteralPath $root -Filter 'Play*.cmd' -File -ErrorAction SilentlyContinue |
+    # .bat наравне с .cmd: часть паков пишет «Start the game with Play.bat».
+    $cmd = Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue |
+           Where-Object { $_.Name -match '^(?i)play.*\.(cmd|bat)$' } |
            Sort-Object Name | Select-Object -First 1
     if ($cmd) { return [ordered]@{ kind = 'cmd'; path = $cmd.FullName; name = $cmd.Name } }
     foreach ($e in @('target\release\victory.exe', 'victory.exe')) {
