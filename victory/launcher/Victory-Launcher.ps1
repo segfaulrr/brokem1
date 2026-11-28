@@ -22,6 +22,7 @@ param(
     [switch]$NoOpen
 )
 
+$LauncherVersion = '1.0.0'
 $ErrorActionPreference = 'Stop'
 try {
     # Консоль Windows по умолчанию однобайтовая: без этого русский текст в
@@ -43,6 +44,7 @@ $default = [ordered]@{
     prewarm   = $true
     rayTracing = $false
     console   = 'series-s'
+    updateRepo = 'segfaulrr/brokem1'
 }
 
 function Read-State {
@@ -242,6 +244,83 @@ function Get-LastLog($take = 60) {
     } catch { return @() }
 }
 
+# ─────────────────────────── обновления ───────────────────────────
+
+# Запрос к GitHub идёт без единого слова о пользователе: заголовок с именем
+# программы нужен самому GitHub, он отклоняет запросы без него.
+$script:ua = "victory-launcher/$LauncherVersion"
+
+function Get-UpdateInfo {
+    $repo = $script:state.updateRepo
+    if (-not $repo) { return [ordered]@{ ok = $false; message = 'Репозиторий обновлений не задан.' } }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" `
+             -Headers @{ 'User-Agent' = $script:ua; 'Accept' = 'application/vnd.github+json' } `
+             -TimeoutSec 20
+    } catch {
+        return [ordered]@{ ok = $false; message = "GitHub не ответил: $($_.Exception.Message)" }
+    }
+    $tag = ([string]$r.tag_name).TrimStart('v')
+    $asset = $r.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
+    $newer = $false
+    try {
+        $a = [version]($tag -replace '[^0-9.]', '')
+        $b = [version]$LauncherVersion
+        $newer = $a -gt $b
+    } catch { $newer = ($tag -and $tag -ne $LauncherVersion) }
+    [ordered]@{
+        ok        = $true
+        current   = $LauncherVersion
+        latest    = $tag
+        newer     = $newer
+        notes     = [string]$r.body
+        published = [string]$r.published_at
+        asset     = if ($asset) { [string]$asset.browser_download_url } else { '' }
+        assetName = if ($asset) { [string]$asset.name } else { '' }
+    }
+}
+
+# Скачивает архив, раскладывает во временную папку и оставляет .cmd, который
+# подменит файлы после выхода лаунчера: заменить их на ходу нельзя, они заняты.
+function Start-UpdateApply {
+    $info = Get-UpdateInfo
+    if (-not $info.ok) { return $info }
+    if (-not $info.newer) { return [ordered]@{ ok = $false; message = 'Установлена последняя версия.' } }
+    if (-not $info.asset) { return [ordered]@{ ok = $false; message = 'В выпуске нет архива .zip.' } }
+
+    $tmp = Join-Path $env:TEMP ('victory-launcher-update-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $zip = Join-Path $tmp $info.assetName
+    try {
+        Invoke-WebRequest -Uri $info.asset -OutFile $zip -UseBasicParsing `
+            -Headers @{ 'User-Agent' = $script:ua } -TimeoutSec 180
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'files') -Force
+    } catch {
+        return [ordered]@{ ok = $false; message = "Не удалось скачать выпуск: $($_.Exception.Message)" }
+    }
+
+    # Архив может быть с одной папкой внутри — находим, где лежит index.html.
+    $root = Join-Path $tmp 'files'
+    $found = Get-ChildItem -LiteralPath $root -Recurse -Filter 'index.html' -ErrorAction SilentlyContinue |
+             Select-Object -First 1
+    if (-not $found) { return [ordered]@{ ok = $false; message = 'В архиве нет index.html — не похоже на лаунчер.' } }
+    $from = Split-Path -Parent $found.FullName
+
+    $swap = Join-Path $tmp 'apply-update.cmd'
+    $body = @"
+@echo off
+rem Ждём, пока лаунчер закроется и отпустит свои файлы.
+timeout /t 3 /nobreak >nul
+xcopy /E /Y /I "$from\*" "$here" >nul
+start "" "$here\Start-Launcher.cmd"
+exit
+"@
+    Set-Content -LiteralPath $swap -Value $body -Encoding oem
+    Start-Process -FilePath $swap -WindowStyle Hidden | Out-Null
+    [ordered]@{ ok = $true; message = "Выпуск $($info.latest) скачан. Лаунчер закроется и откроется заново." }
+}
+
 # ─────────────────────────── HTTP ───────────────────────────
 
 $mime = @{
@@ -405,6 +484,18 @@ try {
 
                 '^/api/log$' {
                     Send-Json $stream @{ lines = @(Get-LastLog 80) }
+                    break
+                }
+
+                '^/api/update$' {
+                    Send-Json $stream (Get-UpdateInfo)
+                    break
+                }
+
+                '^/api/update/apply$' {
+                    $res = Start-UpdateApply
+                    Send-Json $stream $res
+                    if ($res.ok) { $running = $false }
                     break
                 }
 
