@@ -45,6 +45,7 @@ $default = [ordered]@{
     rayTracing = $false
     console   = 'series-s'
     updateRepo = 'segfaulrr/brokem1'
+    runner    = ''
 }
 
 function Read-State {
@@ -127,11 +128,12 @@ function Get-Hardware {
 
     # Профиль по видеопамяти — те же пороги, что в наших скриптах.
     $buffers = 1024; $windows = 512; $mip = 1; $tier = '8 ГБ'
-    if     ($vramGB -ge 15) { $buffers = 2048; $windows = 1024; $mip = 0; $tier = '16 ГБ' }
+    if     ($vramGB -ge 23) { $buffers = 4096; $windows = 2048; $mip = 0; $tier = '24 ГБ' }
+    elseif ($vramGB -ge 15) { $buffers = 2048; $windows = 1024; $mip = 0; $tier = '16 ГБ' }
     elseif ($vramGB -ge 11) { $buffers = 2048; $windows = 1024; $mip = 0; $tier = '12 ГБ' }
     elseif ($vramGB -ge 7.5){ $buffers = 1024; $windows = 512;  $mip = 0; $tier = '8 ГБ'  }
     elseif ($vramGB -ge 5.5){ $buffers = 1024; $windows = 512;  $mip = 1; $tier = '6 ГБ'  }
-    else                    { $buffers = 512;  $windows = 256;  $mip = 2; $tier = 'мало'  }
+    else                    { $buffers = 512;  $windows = 256;  $mip = 2; $tier = '4 ГБ'  }
     if     ($ramGB -ge 24) { $windows = [Math]::Max($windows, 1024) }
     elseif ($ramGB -lt 14) { $windows = [Math]::Min($windows, 256) }
 
@@ -161,6 +163,7 @@ function Get-Hardware {
         streamline = $streamline
         exe        = $exe
         runner     = $(if ($r = Find-Runner $script:state.root) { $r.name } else { '' })
+        runners    = @(@(Find-Runners $script:state.root) | ForEach-Object { $_.name })
         root       = $script:state.root
         game       = $script:state.game
         gameOk     = [bool]($script:state.game -and (Test-Path -LiteralPath $script:state.game))
@@ -190,25 +193,58 @@ function Get-GameStatus {
 
 # ─────────────────── чем запускать ───────────────────
 
-# Паки собраны по-разному: у одних scripts\play-3070.ps1, у других
-# scripts\play.ps1 с другим именем параметра, у третьих только .cmd в корне.
-# Берём первое, что есть, и запоминаем, как его звать.
-function Find-Runner($root) {
-    if (-not $root) { return $null }
-    $c = Join-Path $root 'scripts\play-3070.ps1'
-    if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play3070'; path = $c; name = 'scripts\play-3070.ps1' } }
-    $c = Join-Path $root 'scripts\play.ps1'
-    if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play'; path = $c; name = 'scripts\play.ps1' } }
-    # .bat наравне с .cmd: часть паков пишет «Start the game with Play.bat».
-    $cmd = Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue |
-           Where-Object { $_.Name -match '^(?i)play.*\.(cmd|bat)$' } |
-           Sort-Object Name | Select-Object -First 1
-    if ($cmd) { return [ordered]@{ kind = 'cmd'; path = $cmd.FullName; name = $cmd.Name } }
-    foreach ($e in @('target\release\victory.exe', 'victory.exe')) {
-        $c = Join-Path $root $e
-        if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'exe'; path = $c; name = $e } }
+# Паки собраны по-разному, и подстраиваться под каждый по имени бессмысленно.
+# Поэтому находим все скрипты запуска, какие есть, а у PowerShell-скриптов
+# ещё и читаем их блок param: какие доводы он принимает, те и передаём.
+function Get-ScriptParams($path) {
+    $head = ''
+    try { $head = (Get-Content -LiteralPath $path -TotalCount 80 -ErrorAction SilentlyContinue) -join "`n" } catch { }
+    [ordered]@{
+        game    = if ($head -match '\$Game\b') { '-Game' } elseif ($head -match '\$Exe\b') { '-Exe' } else { '' }
+        mip     = [bool]($head -match '\$MipDrop\b')
+        buffers = [bool]($head -match '\$CardBuffersMB\b')
+        windows = [bool]($head -match '\$CardWindowsMB\b')
+        console = [bool]($head -match '\$Console\b')
+        dlss    = [bool]($head -match '\$DlssFg\b')
+        prewarm = [bool]($head -match '\$Prewarm\b')
+        rt      = [bool]($head -match '\$RayTracing\b')
     }
-    $null
+}
+
+function Find-Runners($root) {
+    $out = @()
+    if (-not $root -or -not (Test-Path -LiteralPath $root)) { return $out }
+    foreach ($dir in @((Join-Path $root 'scripts'), $root)) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $files = Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+                 Where-Object { $_.Name -match '^(?i)play.*\.(ps1|cmd|bat)$' } | Sort-Object Name
+        foreach ($f in $files) {
+            $kind = if ($f.Extension -ieq '.ps1') { 'ps1' } else { 'cmd' }
+            $rel = $f.FullName.Substring($root.Length).TrimStart('\')
+            $out += [ordered]@{ kind = $kind; path = $f.FullName; name = $rel }
+        }
+    }
+    if (-not $out) {
+        foreach ($e in @('target\release\victory.exe', 'victory.exe')) {
+            $c = Join-Path $root $e
+            if (Test-Path -LiteralPath $c) { $out += [ordered]@{ kind = 'exe'; path = $c; name = $e } }
+        }
+    }
+    $out
+}
+
+# Тот, что выбран пользователем, иначе первый PowerShell-скрипт, иначе первый.
+function Find-Runner($root) {
+    $all = @(Find-Runners $root)
+    if (-not $all) { return $null }
+    $want = $script:state.runner
+    if ($want) {
+        $hit = $all | Where-Object { $_.name -eq $want } | Select-Object -First 1
+        if ($hit) { return $hit }
+    }
+    $ps = $all | Where-Object { $_.kind -eq 'ps1' } | Select-Object -First 1
+    if ($ps) { return $ps }
+    $all[0]
 }
 
 # ─────────────────────────── запуск ───────────────────────────
@@ -239,28 +275,27 @@ function Start-Game($s) {
     $fg = ($s.dlssFg -and $hw.streamline)
 
     switch ($run.kind) {
-        'play3070' {
-            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Game "{1}" -MipDrop {2} -CardBuffersMB {3} -CardWindowsMB {4} -Console {5}' -f `
-                $run.path, $s.game, $mip, $buffers, $windows, $s.console
-            if ($fg)            { $argLine += ' -DlssFg' }
-            if ($s.prewarm)     { $argLine += ' -Prewarm' }
-            if ($s.rayTracing)  { $argLine += ' -RayTracing' }
-            $file = 'powershell.exe'
-        }
-        'play' {
-            # У этого скрипта путь к игре называется -Exe, а профилей памяти нет.
-            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}"' -f $run.path, $s.game
-            if ($fg)           { $argLine += ' -DlssFg' }
-            if ($s.rayTracing) { $argLine += ' -RayTracing' }
+        'ps1' {
+            $pr = Get-ScriptParams $run.path
+            if (-not $pr.game) {
+                return @{ ok = $false; message = "Скрипт $($run.name) не принимает путь к игре. Выберите другой в списке." }
+            }
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1} "{2}"' -f $run.path, $pr.game, $s.game
+            if ($pr.mip)     { $argLine += " -MipDrop $mip" }
+            if ($pr.buffers) { $argLine += " -CardBuffersMB $buffers" }
+            if ($pr.windows) { $argLine += " -CardWindowsMB $windows" }
+            if ($pr.console) { $argLine += " -Console $($s.console)" }
+            if ($pr.dlss -and $fg)            { $argLine += ' -DlssFg' }
+            if ($pr.prewarm -and $s.prewarm)  { $argLine += ' -Prewarm' }
+            if ($pr.rt -and $s.rayTracing)    { $argLine += ' -RayTracing' }
             $file = 'powershell.exe'
         }
         'cmd' {
-            # Командные файлы паков обычно принимают путь к игре первым доводом.
             $argLine = '"{0}"' -f $s.game
             $file = $run.path
         }
         default {
-            return @{ ok = $false; message = "Нашёлся только $($run.name) без скрипта запуска. Такой пак пока не поддержан — напишите об этом." }
+            return @{ ok = $false; message = "Нашёлся только $($run.name) без скрипта запуска. Положите рядом скрипт пака или выберите другую папку." }
         }
     }
 

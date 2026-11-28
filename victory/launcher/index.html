@@ -315,7 +315,7 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
         <button class="ghost" id="savepaths">Сохранить</button>
       </div>
       <dl class="kv" style="margin-top:14px">
-        <dt>Чем запускать</dt><dd id="p-runner">—</dd>
+        <dt>Чем запускать</dt><dd><select id="p-runner" style="font-family:var(--font-mono);font-size:12px;color:var(--fg);background:#06080e;border:1px solid var(--line);border-radius:6px;padding:5px 8px;max-width:100%"><option>—</option></select></dd>
         <dt>Streamline</dt><dd id="p-sl">—</dd>
       </dl>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
@@ -357,9 +357,12 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
       <article class="card">
         <h3>Профиль видеопамяти</h3>
         <div class="seg" role="group" aria-label="Профиль видеопамяти">
+          <button class="chipbtn" aria-pressed="false" data-prof="4 ГБ">4 ГБ</button>
+          <button class="chipbtn" aria-pressed="false" data-prof="6 ГБ">6 ГБ</button>
           <button class="chipbtn" aria-pressed="false" data-prof="8 ГБ">8 ГБ</button>
           <button class="chipbtn" aria-pressed="false" data-prof="12 ГБ">12 ГБ</button>
           <button class="chipbtn" aria-pressed="false" data-prof="16 ГБ">16 ГБ</button>
+          <button class="chipbtn" aria-pressed="false" data-prof="24 ГБ">24 ГБ</button>
           <button class="chipbtn" aria-pressed="true"  data-prof="Авто">Авто</button>
         </div>
         <dl class="kv" style="margin-top:14px">
@@ -545,6 +548,10 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
       .then(applyFound)
       .catch(function () { st.textContent = "поиск не удался"; st.className = "chip c-open"; });
   }
+  $("p-runner").addEventListener("change", function () {
+    settings.runner = $("p-runner").value;
+    push();
+  });
   $("browse").addEventListener("click", function () { scan("/api/browse", null); });
   $("getsl").addEventListener("click", function () {
     var b = $("getsl"), n = $("detect-notes");
@@ -566,9 +573,12 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
 
   /* hardware */
   var profiles = {
+    "4 ГБ":  { buf: 512,  win: 256,  mip: 2 },
+    "6 ГБ":  { buf: 1024, win: 512,  mip: 1 },
     "8 ГБ":  { buf: 1024, win: 512,  mip: 0 },
     "12 ГБ": { buf: 2048, win: 1024, mip: 0 },
-    "16 ГБ": { buf: 2048, win: 1024, mip: 0 }
+    "16 ГБ": { buf: 2048, win: 1024, mip: 0 },
+    "24 ГБ": { buf: 4096, win: 2048, mip: 0 }
   };
   function loadHw() {
     if (!online) return;
@@ -592,7 +602,15 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
         fgsw.setAttribute("disabled", "");
         $("fg-note").textContent = "Нет библиотек Streamline в папке слоя — переключатель недоступен.";
       }
-      $("p-runner").textContent = h.runner || "не найдено";
+      var sel = $("p-runner");
+      var list = h.runners && h.runners.length ? h.runners : (h.runner ? [h.runner] : []);
+      sel.innerHTML = "";
+      if (!list.length) {
+        sel.appendChild(new Option("не найдено", ""));
+      } else {
+        list.forEach(function (n) { sel.appendChild(new Option(n, n)); });
+        sel.value = h.runner || list[0];
+      }
       $("p-sl").textContent = h.streamline ? "есть" : "нет";
       $("getsl").hidden = !!h.streamline || !h.root;
       $("paths-state").textContent = h.gameOk ? "игра найдена" : "игра не найдена";
