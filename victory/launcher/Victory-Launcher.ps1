@@ -32,6 +32,10 @@ try {
 } catch { }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# Журнал работы рядом со скриптом: если что-то не заводится, этот файл и
+# надо присылать — в нём видно и ошибки разбора, и каждый шаг.
+try { Start-Transcript -Path (Join-Path $here 'launcher.log') -Force | Out-Null } catch { }
+
 # ─────────────────────────── настройки ───────────────────────────
 
 $stateFile = Join-Path $here 'launcher-state.json'
@@ -724,4 +728,5 @@ try {
 } finally {
     $listener.Stop()
     Write-Host '  лаунчер остановлен' -ForegroundColor DarkGray
+    try { Stop-Transcript | Out-Null } catch { }
 }
