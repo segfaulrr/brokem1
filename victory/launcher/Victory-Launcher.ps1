@@ -160,6 +160,7 @@ function Get-Hardware {
         mipDrop    = $mip
         streamline = $streamline
         exe        = $exe
+        runner     = $(if ($r = Find-Runner $script:state.root) { $r.name } else { '' })
         root       = $script:state.root
         game       = $script:state.game
         gameOk     = [bool]($script:state.game -and (Test-Path -LiteralPath $script:state.game))
@@ -187,18 +188,39 @@ function Get-GameStatus {
     [ordered]@{ running = $true; fps = $fps; ms = $ms; draws = $draws; title = $t }
 }
 
+# ─────────────────── чем запускать ───────────────────
+
+# Паки собраны по-разному: у одних scripts\play-3070.ps1, у других
+# scripts\play.ps1 с другим именем параметра, у третьих только .cmd в корне.
+# Берём первое, что есть, и запоминаем, как его звать.
+function Find-Runner($root) {
+    if (-not $root) { return $null }
+    $c = Join-Path $root 'scripts\play-3070.ps1'
+    if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play3070'; path = $c; name = 'scripts\play-3070.ps1' } }
+    $c = Join-Path $root 'scripts\play.ps1'
+    if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'play'; path = $c; name = 'scripts\play.ps1' } }
+    $cmd = Get-ChildItem -LiteralPath $root -Filter 'Play*.cmd' -File -ErrorAction SilentlyContinue |
+           Sort-Object Name | Select-Object -First 1
+    if ($cmd) { return [ordered]@{ kind = 'cmd'; path = $cmd.FullName; name = $cmd.Name } }
+    foreach ($e in @('target\release\victory.exe', 'victory.exe')) {
+        $c = Join-Path $root $e
+        if (Test-Path -LiteralPath $c) { return [ordered]@{ kind = 'exe'; path = $c; name = $e } }
+    }
+    $null
+}
+
 # ─────────────────────────── запуск ───────────────────────────
 
 $script:lastLaunch = ''
 
 function Start-Game($s) {
-    if (-not $s.root)  { return @{ ok = $false; message = 'Не задана папка слоя VIctory.' } }
+    if (-not $s.root)  { return @{ ok = $false; message = 'Не задана папка слоя. Нажмите «Выбрать папку…».' } }
     if (-not $s.game -or -not (Test-Path -LiteralPath $s.game)) {
-        return @{ ok = $false; message = 'Не найден исполняемый файл игры. Укажите путь в настройках.' }
+        return @{ ok = $false; message = 'Не найден исполняемый файл игры. Нажмите «Выбрать папку…».' }
     }
-    $playScript = Join-Path $s.root 'scripts\play-3070.ps1'
-    if (-not (Test-Path -LiteralPath $playScript)) {
-        return @{ ok = $false; message = "Не найден $playScript" }
+    $run = Find-Runner $s.root
+    if (-not $run) {
+        return @{ ok = $false; message = "В папке $($s.root) нет ни скрипта запуска, ни victory.exe. Похоже, указана не та папка." }
     }
     try { if (Get-Process victory -ErrorAction SilentlyContinue) {
         return @{ ok = $false; message = 'victory.exe уже запущен.' }
@@ -212,21 +234,60 @@ function Start-Game($s) {
         '12 ГБ' { $buffers = 2048; $windows = 1024; $mip = 0 }
         '16 ГБ' { $buffers = 2048; $windows = 1024; $mip = 0 }
     }
+    $fg = ($s.dlssFg -and $hw.streamline)
 
-    # Пути берём в кавычки сами: в них бывают пробелы, а Start-Process
-    # экранирует элементы массива не всегда предсказуемо.
-    $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Game "{1}" -MipDrop {2} -CardBuffersMB {3} -CardWindowsMB {4} -Console {5}' -f `
-        $playScript, $s.game, $mip, $buffers, $windows, $s.console
-    if ($s.dlssFg -and $hw.streamline) { $argLine += ' -DlssFg' }
-    if ($s.prewarm)                    { $argLine += ' -Prewarm' }
-    if ($s.rayTracing)                 { $argLine += ' -RayTracing' }
+    switch ($run.kind) {
+        'play3070' {
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Game "{1}" -MipDrop {2} -CardBuffersMB {3} -CardWindowsMB {4} -Console {5}' -f `
+                $run.path, $s.game, $mip, $buffers, $windows, $s.console
+            if ($fg)            { $argLine += ' -DlssFg' }
+            if ($s.prewarm)     { $argLine += ' -Prewarm' }
+            if ($s.rayTracing)  { $argLine += ' -RayTracing' }
+            $file = 'powershell.exe'
+        }
+        'play' {
+            # У этого скрипта путь к игре называется -Exe, а профилей памяти нет.
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}"' -f $run.path, $s.game
+            if ($fg)           { $argLine += ' -DlssFg' }
+            if ($s.rayTracing) { $argLine += ' -RayTracing' }
+            $file = 'powershell.exe'
+        }
+        'cmd' {
+            # Командные файлы паков обычно принимают путь к игре первым доводом.
+            $argLine = '"{0}"' -f $s.game
+            $file = $run.path
+        }
+        default {
+            return @{ ok = $false; message = "Нашёлся только $($run.name) без скрипта запуска. Такой пак пока не поддержан — напишите об этом." }
+        }
+    }
 
-    $script:lastLaunch = 'powershell ' + $argLine
+    $script:lastLaunch = "$file $argLine"
     try {
-        Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WorkingDirectory $s.root | Out-Null
-        return @{ ok = $true; message = 'Запуск начат.'; command = $script:lastLaunch }
+        Start-Process -FilePath $file -ArgumentList $argLine -WorkingDirectory $s.root | Out-Null
+        return @{ ok = $true; message = "Запуск через $($run.name)."; command = $script:lastLaunch }
     } catch {
         return @{ ok = $false; message = "Не удалось запустить: $($_.Exception.Message)" }
+    }
+}
+
+# ─────────────────── Streamline по запросу ───────────────────
+
+function Get-Streamline {
+    $root = $script:state.root
+    if (-not $root) { return @{ ok = $false; message = 'Сначала укажите папку слоя.' } }
+    $sc = Join-Path $root 'scripts\get-streamline.ps1'
+    if (-not (Test-Path -LiteralPath $sc)) {
+        return @{ ok = $false; message = 'В паке нет scripts\get-streamline.ps1 — библиотеки придётся положить вручную в папку streamline.' }
+    }
+    try {
+        $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sc 2>&1 | Select-Object -Last 6
+        $ok = Test-Path -LiteralPath (Join-Path $root 'streamline\sl.interposer.dll')
+        $msg = 'Скрипт отработал, но sl.interposer.dll не появился.'
+        if ($ok) { $msg = 'Streamline на месте.' }
+        return @{ ok = $ok; message = $msg; log = @($o | ForEach-Object { [string]$_ }) }
+    } catch {
+        return @{ ok = $false; message = "Не вышло: $($_.Exception.Message)" }
     }
 }
 
@@ -537,6 +598,11 @@ try {
 
                 '^/api/log$' {
                     Send-Json $stream @{ lines = @(Get-LastLog 80) }
+                    break
+                }
+
+                '^/api/streamline$' {
+                    Send-Json $stream (Get-Streamline)
                     break
                 }
 
