@@ -176,11 +176,11 @@ img { max-width:100%; }
 .bar.idle i { width:32%; background:linear-gradient(90deg,transparent,var(--cool),transparent); animation:idle 1.4s ease-in-out infinite; }
 @keyframes idle { 0%{transform:translateX(-110%)} 100%{transform:translateX(340%)} }
 
-canvas.spark { width:100%; height:56px; display:block; }
+canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
 
 .field { display:grid; gap:6px; margin-top:12px; }
 .field label { font-size:12.5px; color:var(--muted); }
-.field input { font-family:var(--font-mono); font-size:12px; color:var(--fg); background:#06080e; border:1px solid var(--line); border-radius:var(--r-sm); padding:10px 11px; min-width:0; }
+.field input { width:100%; font-family:var(--font-mono); font-size:12px; color:var(--fg); background:#06080e; border:1px solid var(--line); border-radius:var(--r-sm); padding:10px 11px; min-width:0; }
 .field input:focus { outline:2px solid var(--cool); outline-offset:1px; }
 
 .statusbar { border-top:1px solid var(--line); background:#080b12; }
@@ -188,7 +188,7 @@ canvas.spark { width:100%; height:56px; display:block; }
 .pulse { width:7px; height:7px; border-radius:50%; background:var(--ok); box-shadow:0 0 0 0 #45d48399; animation:pulse 2.1s ease-out infinite; flex:0 0 auto; }
 @keyframes pulse { 70%{box-shadow:0 0 0 9px #45d48300} 100%{box-shadow:0 0 0 0 #45d48300} }
 .ticker { flex:1 1 220px; min-width:0; overflow:hidden; }
-.ticker span { display:inline-block; white-space:nowrap; animation:slide 26s linear infinite; }
+.ticker span { display:inline-block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
 @keyframes slide { from{transform:translateX(8%)} to{transform:translateX(-100%)} }
 
 .rise { animation:rise .5s cubic-bezier(.2,.8,.2,1) both; }
@@ -318,22 +318,31 @@ canvas.spark { width:100%; height:56px; display:block; }
         </dl>
       </article>
 
-      <article class="card lift sun">
-        <h3>Пути</h3>
+    </div>
+
+    <article class="card sun" style="margin-top:16px">
+      <h3>Пути</h3>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <button class="ghost" id="browse">Выбрать папку…</button>
+        <button class="ghost" id="detect">Найти заново</button>
+        <span class="chip c-info" id="paths-state">не проверено</span>
+      </div>
+      <p style="margin:0 0 14px;font-size:12.5px;color:var(--muted)">Укажите папку, внутри которой лежит игра или слой — остальное лаунчер найдёт сам. Папку игры он узнаёт по файлу shaders.rpf, папку слоя — по scripts\play-3070.ps1.</p>
+      <div class="grid2">
         <div class="field">
           <label for="f-root">Папка слоя VIctory</label>
           <input id="f-root" spellcheck="false" placeholder="D:\victory\VIctoryUnified-DLSS">
         </div>
         <div class="field">
           <label for="f-game">Исполняемый файл игры</label>
-          <input id="f-game" spellcheck="false" placeholder="...\Game\GTA6.exe">
+          <input id="f-game" spellcheck="false" placeholder="...\Game\<имя>.exe">
         </div>
-        <div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:13px">
-          <button class="ghost" id="savepaths">Сохранить</button>
-          <span class="chip c-info" id="paths-state">не проверено</span>
-        </div>
-      </article>
-    </div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+        <button class="ghost" id="savepaths">Сохранить</button>
+      </div>
+      <p id="detect-notes" style="margin:10px 0 0;font-size:12.5px;color:var(--muted)" hidden></p>
+    </article>
   </section>
 
   <section class="wrap sheet" id="p-set" role="tabpanel" aria-labelledby="t-set" hidden>
@@ -509,6 +518,29 @@ canvas.spark { width:100%; height:56px; display:block; }
       settings[s.dataset.key] = s.getAttribute("aria-checked") !== "true";
       push();
     });
+  });
+  function applyFound(d) {
+    if (d.root) { settings.root = d.root; }
+    if (d.game) { settings.game = d.game; }
+    $("f-root").value = settings.root || "";
+    $("f-game").value = settings.game || "";
+    var n = $("detect-notes");
+    n.hidden = false;
+    n.textContent = (d.notes || []).join("; ") || "ничего не найдено";
+    loadHw();
+  }
+  function scan(url, body) {
+    if (!online) { return; }
+    var st = $("paths-state");
+    st.textContent = "ищу…"; st.className = "chip c-info";
+    api(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+                  : { method: "POST" })
+      .then(applyFound)
+      .catch(function () { st.textContent = "поиск не удался"; st.className = "chip c-open"; });
+  }
+  $("browse").addEventListener("click", function () { scan("/api/browse", null); });
+  $("detect").addEventListener("click", function () {
+    scan("/api/detect", { path: $("f-root").value.trim() });
   });
   $("savepaths").addEventListener("click", function () {
     settings.root = $("f-root").value.trim();

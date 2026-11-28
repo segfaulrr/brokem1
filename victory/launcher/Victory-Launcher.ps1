@@ -244,6 +244,59 @@ function Get-LastLog($take = 60) {
     } catch { return @() }
 }
 
+# ─────────────────── выбор папки и автопоиск ───────────────────
+
+# Диалог выбора папки через оболочку Windows: не требует ни WinForms, ни
+# однопоточного режима, которого у сервера нет.
+function Select-Folder($title) {
+    try {
+        $sh = New-Object -ComObject Shell.Application
+        $f = $sh.BrowseForFolder(0, $title, 0)
+        if ($f) { return [string]$f.Self.Path }
+    } catch { }
+    ''
+}
+
+# Папку игры узнаём по shaders.rpf: имя исполняемого файла у сборок разное,
+# а этот архив лежит в ней всегда. Папку слоя — по scripts\play-3070.ps1.
+function Find-Install($start) {
+    $res = [ordered]@{ ok = $false; root = ''; game = ''; notes = @() }
+    if (-not $start -or -not (Test-Path -LiteralPath $start)) {
+        $res.notes += 'папка не найдена'
+        return $res
+    }
+    $rpf = Get-ChildItem -LiteralPath $start -Filter 'shaders.rpf' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
+           Select-Object -First 1
+    if ($rpf) {
+        $dir = $rpf.Directory.FullName
+        $exe = Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File -ErrorAction SilentlyContinue |
+               Sort-Object Length -Descending | Select-Object -First 1
+        if ($exe) { $res.game = $exe.FullName; $res.notes += "игра: $($exe.Name)" }
+        else { $res.notes += 'рядом с shaders.rpf нет исполняемого файла' }
+    } else {
+        $res.notes += 'shaders.rpf не найден — это не папка игры'
+    }
+    $play = Get-ChildItem -LiteralPath $start -Filter 'play-3070.ps1' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    if ($play) {
+        $res.root = Split-Path -Parent (Split-Path -Parent $play.FullName)
+        $res.notes += 'слой VIctory найден'
+    } else {
+        $vic = Get-ChildItem -LiteralPath $start -Filter 'victory.exe' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
+               Select-Object -First 1
+        if ($vic) {
+            $d = $vic.Directory.FullName
+            if ((Split-Path -Leaf $d) -eq 'release') { $d = Split-Path -Parent (Split-Path -Parent $d) }
+            $res.root = $d
+            $res.notes += 'victory.exe найден, но без scripts\play-3070.ps1'
+        } else {
+            $res.notes += 'слой не найден'
+        }
+    }
+    $res.ok = [bool]($res.root -or $res.game)
+    $res
+}
+
 # ─────────────────────────── обновления ───────────────────────────
 
 # Запрос к GitHub идёт без единого слова о пользователе: заголовок с именем
@@ -484,6 +537,33 @@ try {
 
                 '^/api/log$' {
                     Send-Json $stream @{ lines = @(Get-LastLog 80) }
+                    break
+                }
+
+                '^/api/browse$' {
+                    $picked = Select-Folder 'Папка с игрой или со слоем VIctory'
+                    if ($picked) {
+                        $found = Find-Install $picked
+                        if ($found.root) { $script:state.root = $found.root }
+                        if ($found.game) { $script:state.game = $found.game }
+                        Write-State $script:state
+                        $found['picked'] = $picked
+                        Send-Json $stream $found
+                    } else {
+                        Send-Json $stream @{ ok = $false; notes = @('выбор отменён'); picked = '' }
+                    }
+                    break
+                }
+
+                '^/api/detect$' {
+                    $start = ''
+                    if ($bodyText) { try { $start = ($bodyText | ConvertFrom-Json).path } catch { } }
+                    if (-not $start) { $start = $script:state.root }
+                    $found = Find-Install $start
+                    if ($found.root) { $script:state.root = $found.root }
+                    if ($found.game) { $script:state.game = $found.game }
+                    Write-State $script:state
+                    Send-Json $stream $found
                     break
                 }
 
