@@ -221,6 +221,7 @@ function Get-ScriptParams($path) {
         dlss    = [bool]($head -match '\$DlssFg\b')
         prewarm = [bool]($head -match '\$Prewarm\b')
         rt      = [bool]($head -match '\$RayTracing\b')
+        build   = [bool]($head -match '\$Build\b')
     }
 }
 
@@ -248,7 +249,22 @@ function Find-Runners($root) {
     $out
 }
 
-# Тот, что выбран пользователем, иначе первый PowerShell-скрипт, иначе первый.
+# Выбор по тому, как собран пак. У дерева исходников слой лежит в
+# target\release или target\diag, и там правильный выбор — PowerShell-скрипт:
+# он принимает профиль памяти и прочие доводы. У готового пака такой папки
+# нет, слой лежит в корне под своим именем, и скрипт форка просто скажет
+# «No ...\target\diag\victory.exe. Build it first» — там надо брать .cmd
+# самого пака, у которого пути прошиты внутри.
+function Test-TargetBuild($root) {
+    foreach ($d in @('target\release', 'target\diag')) {
+        $p = Join-Path $root $d
+        if (Test-Path -LiteralPath $p) {
+            if (Get-ChildItem -LiteralPath $p -Filter 'victory*.exe' -File -ErrorAction SilentlyContinue) { return $true }
+        }
+    }
+    $false
+}
+
 function Find-Runner($root) {
     $all = @(Find-Runners $root)
     if (-not $all) { return $null }
@@ -257,8 +273,12 @@ function Find-Runner($root) {
         $hit = $all | Where-Object { $_.name -eq $want } | Select-Object -First 1
         if ($hit) { return $hit }
     }
-    $ps = $all | Where-Object { $_.kind -eq 'ps1' } | Select-Object -First 1
-    if ($ps) { return $ps }
+    $fromSource = Test-TargetBuild $root
+    $order = if ($fromSource) { @('ps1', 'cmd', 'exe') } else { @('cmd', 'ps1', 'exe') }
+    foreach ($k in $order) {
+        $hit = $all | Where-Object { $_.kind -eq $k } | Select-Object -First 1
+        if ($hit) { return $hit }
+    }
     $all[0]
 }
 
@@ -301,6 +321,7 @@ function Start-Game($s) {
             if ($pr.buffers) { $argLine += " -CardBuffersMB $buffers" }
             if ($pr.windows) { $argLine += " -CardWindowsMB $windows" }
             if ($pr.console) { $argLine += " -Console $($s.console)" }
+            if ($pr.build -and (Test-Path -LiteralPath (Join-Path $s.root 'target\release'))) { $argLine += ' -Build release' }
             if ($pr.dlss -and $fg)            { $argLine += ' -DlssFg' }
             if ($pr.prewarm -and $s.prewarm)  { $argLine += ' -Prewarm' }
             if ($pr.rt -and $s.rayTracing)    { $argLine += ' -RayTracing' }
