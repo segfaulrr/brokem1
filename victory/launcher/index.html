@@ -705,11 +705,17 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
       var wait = setInterval(function () {
         tries++;
         api("/api/status").then(function (s) {
-          if (s.running || tries > 120) {
+          if (s.running) {
             clearInterval(wait);
             items[3].className = "step done";
             bar.querySelector("i").style.width = "100%";
             play.disabled = false; play.textContent = "Запустить игру";
+          } else if (tries > 45) {
+            clearInterval(wait);
+            items[3].className = "step";
+            play.disabled = false; play.textContent = "Запустить игру";
+            msg.hidden = false;
+            msg.textContent = "Окно игры не появилось за 45 секунд. Посмотрите окно запуска — оно осталось открытым, ошибка пака будет там.";
           }
         }).catch(function () {});
       }, 1000);

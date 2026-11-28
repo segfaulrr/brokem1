@@ -144,9 +144,11 @@ function Get-Hardware {
 
     $exe = ''
     if ($script:state.root) {
-        foreach ($cand in @('target\release\victory.exe', 'victory.exe')) {
-            $p = Join-Path $script:state.root $cand
-            if (Test-Path -LiteralPath $p) { $exe = $p; break }
+        foreach ($d in @((Join-Path $script:state.root 'target\release'), $script:state.root)) {
+            if (-not (Test-Path -LiteralPath $d)) { continue }
+            $e = Get-ChildItem -LiteralPath $d -Filter 'victory*.exe' -File -ErrorAction SilentlyContinue |
+                 Sort-Object Length -Descending | Select-Object -First 1
+            if ($e) { $exe = $e.FullName; break }
         }
     }
 
@@ -175,12 +177,16 @@ function Get-Hardware {
 function Get-GameStatus {
     $p = $null
     try {
-        $p = Get-Process victory -ErrorAction SilentlyContinue |
-             Where-Object { $_.MainWindowTitle } | Select-Object -First 1
+        $p = Get-Process -ErrorAction SilentlyContinue |
+             Where-Object { $_.ProcessName -like 'victory*' -and $_.MainWindowTitle } |
+             Select-Object -First 1
     } catch { }
     if (-not $p) {
         $any = $null
-        try { $any = Get-Process victory -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }
+        try {
+            $any = Get-Process -ErrorAction SilentlyContinue |
+                   Where-Object { $_.ProcessName -like 'victory*' } | Select-Object -First 1
+        } catch { }
         return [ordered]@{ running = [bool]$any; fps = 0; ms = 0; draws = 0; title = '' }
     }
     $t = $p.MainWindowTitle
@@ -228,9 +234,11 @@ function Find-Runners($root) {
         }
     }
     if (-not $out) {
-        foreach ($e in @('target\release\victory.exe', 'victory.exe')) {
-            $c = Join-Path $root $e
-            if (Test-Path -LiteralPath $c) { $out += [ordered]@{ kind = 'exe'; path = $c; name = $e } }
+        foreach ($d in @((Join-Path $root 'target\release'), $root)) {
+            if (-not (Test-Path -LiteralPath $d)) { continue }
+            $e = Get-ChildItem -LiteralPath $d -Filter 'victory*.exe' -File -ErrorAction SilentlyContinue |
+                 Sort-Object Length -Descending | Select-Object -First 1
+            if ($e) { $out += [ordered]@{ kind = 'exe'; path = $e.FullName; name = $e.Name }; break }
         }
     }
     $out
@@ -263,9 +271,10 @@ function Start-Game($s) {
     if (-not $run) {
         return @{ ok = $false; message = "В папке $($s.root) нет ни скрипта запуска, ни victory.exe. Похоже, указана не та папка." }
     }
-    try { if (Get-Process victory -ErrorAction SilentlyContinue) {
-        return @{ ok = $false; message = 'victory.exe уже запущен.' }
-    } } catch { }
+    try {
+        $live = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'victory*' }
+        if ($live) { return @{ ok = $false; message = "Слой уже запущен ($($live[0].ProcessName))." } }
+    } catch { }
 
     $hw = Get-Hardware
     $tier = if ($s.profile -eq 'Авто') { $hw.tier } else { $s.profile }
@@ -283,7 +292,7 @@ function Start-Game($s) {
             if (-not $pr.game) {
                 return @{ ok = $false; message = "Скрипт $($run.name) не принимает путь к игре. Выберите другой в списке." }
             }
-            $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1} "{2}"' -f $run.path, $pr.game, $s.game
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" {1} "{2}"' -f $run.path, $pr.game, $s.game
             if ($pr.mip)     { $argLine += " -MipDrop $mip" }
             if ($pr.buffers) { $argLine += " -CardBuffersMB $buffers" }
             if ($pr.windows) { $argLine += " -CardWindowsMB $windows" }
