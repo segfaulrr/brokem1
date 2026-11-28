@@ -298,6 +298,7 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <button class="ghost" id="browse">Выбрать папку…</button>
         <button class="ghost" id="detect">Найти заново</button>
+        <button class="ghost" id="pickrunner">Свой файл запуска…</button>
         <span class="chip c-info" id="paths-state">не проверено</span>
       </div>
       <p style="margin:0 0 14px;font-size:12.5px;color:var(--muted)">Укажите папку, внутри которой лежит игра или слой — остальное лаунчер найдёт сам. Папку игры он узнаёт по файлу shaders.rpf, папку слоя — по scripts\play-3070.ps1.</p>
@@ -553,6 +554,15 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
     push();
   });
   $("browse").addEventListener("click", function () { scan("/api/browse", null); });
+  $("pickrunner").addEventListener("click", function () {
+    if (!online) { return; }
+    var n = $("detect-notes");
+    api("/api/pickrunner", { method: "POST" }).then(function (r) {
+      n.hidden = false;
+      n.textContent = r.ok ? ("запускать будем через: " + r.file) : "файл не выбран";
+      loadHw();
+    }).catch(function () { n.hidden = false; n.textContent = "не удалось"; });
+  });
   $("getsl").addEventListener("click", function () {
     var b = $("getsl"), n = $("detect-notes");
     b.disabled = true; n.hidden = false; n.textContent = "скачиваю Streamline…";

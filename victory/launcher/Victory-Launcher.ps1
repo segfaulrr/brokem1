@@ -50,6 +50,7 @@ $default = [ordered]@{
     console   = 'series-s'
     updateRepo = 'segfaulrr/brokem1'
     runner    = ''
+    runnerFile = ''
 }
 
 function Read-State {
@@ -297,6 +298,16 @@ function Test-TargetBuild($root) {
 }
 
 function Find-Runner($root) {
+    # Свой рабочий файл запуска главнее любой автоматики: у репаков доводы
+    # самодельные, угадывать их бессмысленно, а у человека уже есть .bat,
+    # которым он пускал игру до нас.
+    $own = $script:state.runnerFile
+    if ($own -and (Test-Path -LiteralPath $own)) {
+        $ext = [IO.Path]::GetExtension($own).ToLower()
+        $k = 'cmd'
+        if ($ext -eq '.ps1') { $k = 'ps1own' }
+        return [ordered]@{ kind = $k; path = $own; name = (Split-Path -Leaf $own) }
+    }
     $all = @(Find-Runners $root)
     if (-not $all) { return $null }
     $want = $script:state.runner
@@ -327,6 +338,16 @@ function Start-Game($s) {
         $live = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'victory*' }
         if ($live) { return @{ ok = $false; message = "Слой уже запущен ($($live[0].ProcessName))." } }
     } catch { }
+
+    if ($run.kind -eq 'cmd' -and $script:state.runnerFile -eq $run.path) {
+        $script:lastLaunch = $run.path
+        try {
+            Start-Process -FilePath $run.path -WorkingDirectory (Split-Path -Parent $run.path) | Out-Null
+            return @{ ok = $true; message = "Запуск через ваш файл $($run.name)." }
+        } catch {
+            return @{ ok = $false; message = "Не удалось запустить: $($_.Exception.Message)" }
+        }
+    }
 
     if ($run.kind -eq 'ps1') {
         $need = Get-ScriptParams $run.path
@@ -369,8 +390,14 @@ function Start-Game($s) {
             $file = 'powershell.exe'
         }
         'cmd' {
+            # Файл пака сам знает свои пути; путь к игре даём первым доводом,
+            # лишний довод командные файлы не ломает.
             $argLine = '"{0}"' -f $s.game
             $file = $run.path
+        }
+        'ps1own' {
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}"' -f $run.path
+            $file = 'powershell.exe'
         }
         default {
             return @{ ok = $false; message = "Нашёлся только $($run.name) без скрипта запуска. Положите рядом скрипт пака или выберите другую папку." }
@@ -718,6 +745,25 @@ try {
 
                 '^/api/streamline$' {
                     Send-Json $stream (Get-Streamline)
+                    break
+                }
+
+                '^/api/pickrunner$' {
+                    # 0x4000 разрешает выбирать файлы, а не только папки.
+                    $picked = ''
+                    try {
+                        $sh = New-Object -ComObject Shell.Application
+                        $sel = $sh.BrowseForFolder(0, 'Ваш файл запуска игры (.bat, .cmd или .ps1)', 0x4000)
+                        if ($sel) { $picked = [string]$sel.Self.Path }
+                    } catch { }
+                    if ($picked -and (Test-Path -LiteralPath $picked -PathType Leaf)) {
+                        $script:state.runnerFile = $picked
+                        if (-not $script:state.root) { $script:state.root = Split-Path -Parent (Split-Path -Parent $picked) }
+                        Write-State $script:state
+                        Send-Json $stream @{ ok = $true; file = $picked }
+                    } else {
+                        Send-Json $stream @{ ok = $false; file = '' }
+                    }
                     break
                 }
 
