@@ -222,7 +222,38 @@ function Get-ScriptParams($path) {
         prewarm = [bool]($head -match '\$Prewarm\b')
         rt      = [bool]($head -match '\$RayTracing\b')
         build   = [bool]($head -match '\$Build\b')
+        cpu     = [bool]($head -match '\$Cpu\b')
+        dlss    = [bool]($head -match '\$Dlss\b')
+        framegen = [bool]($head -match '\$FrameGen\b')
+        quality = [bool]($head -match 'quality')
     }
+}
+
+# Паки кладут несколько сборок слоя: victory-zen3.exe, victory-zen4.exe,
+# victory-intel.exe. Скрипту такого пака нужен довод -Cpu с нужной меткой,
+# иначе он уходит искать сборку из исходников. Метку берём из имён файлов,
+# что лежат рядом, и сверяем с названием процессора.
+function Find-CpuTag($root) {
+    $tags = @()
+    foreach ($d in @($root, (Join-Path $root 'bin'))) {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        foreach ($f in (Get-ChildItem -LiteralPath $d -Filter 'victory-*.exe' -File -ErrorAction SilentlyContinue)) {
+            $t = $f.BaseName -replace '^(?i)victory-', ''
+            if ($t) { $tags += $t.ToLower() }
+        }
+    }
+    $tags = @($tags | Sort-Object -Unique)
+    if (-not $tags) { return '' }
+    $name = ''
+    try { $name = ([string](Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1).Name).ToLower() } catch { }
+    $wanted = @()
+    if ($name -match 'ryzen|amd') {
+        if ($name -match '\b(7|8|9)\d{3}\b') { $wanted = @('zen4', 'zen3') } else { $wanted = @('zen3', 'zen4') }
+    } elseif ($name -match 'intel') {
+        $wanted = @('intel', 'avx2', 'avx512')
+    }
+    foreach ($w in $wanted) { if ($tags -contains $w) { return $w } }
+    $tags[0]
 }
 
 function Find-Runners($root) {
@@ -288,9 +319,6 @@ $script:lastLaunch = ''
 
 function Start-Game($s) {
     if (-not $s.root)  { return @{ ok = $false; message = 'Не задана папка слоя. Нажмите «Выбрать папку…».' } }
-    if (-not $s.game -or -not (Test-Path -LiteralPath $s.game)) {
-        return @{ ok = $false; message = 'Не найден исполняемый файл игры. Нажмите «Выбрать папку…».' }
-    }
     $run = Find-Runner $s.root
     if (-not $run) {
         return @{ ok = $false; message = "В папке $($s.root) нет ни скрипта запуска, ни victory.exe. Похоже, указана не та папка." }
@@ -299,6 +327,13 @@ function Start-Game($s) {
         $live = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'victory*' }
         if ($live) { return @{ ok = $false; message = "Слой уже запущен ($($live[0].ProcessName))." } }
     } catch { }
+
+    if ($run.kind -eq 'ps1') {
+        $need = Get-ScriptParams $run.path
+        if ($need.game -and (-not $s.game -or -not (Test-Path -LiteralPath $s.game))) {
+            return @{ ok = $false; message = "Скрипту $($run.name) нужен путь к игре, а он не найден. Нажмите «Выбрать папку…»." }
+        }
+    }
 
     $hw = Get-Hardware
     $tier = if ($s.profile -eq 'Авто') { $hw.tier } else { $s.profile }
@@ -313,10 +348,16 @@ function Start-Game($s) {
     switch ($run.kind) {
         'ps1' {
             $pr = Get-ScriptParams $run.path
-            if (-not $pr.game) {
-                return @{ ok = $false; message = "Скрипт $($run.name) не принимает путь к игре. Выберите другой в списке." }
+            # Часть паков прошивает путь к игре внутрь скрипта и довода для
+            # него не имеет — это нормально, запускаем без него.
+            $argLine = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}"' -f $run.path
+            if ($pr.game) { $argLine += ' {0} "{1}"' -f $pr.game, $s.game }
+            if ($pr.cpu) {
+                $tag = Find-CpuTag $s.root
+                if ($tag) { $argLine += " -Cpu $tag" }
             }
-            $argLine = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "{0}" {1} "{2}"' -f $run.path, $pr.game, $s.game
+            if ($pr.dlss -and $pr.quality -and $hw.streamline) { $argLine += ' -Dlss quality' }
+            if ($pr.framegen -and $fg) { $argLine += ' -FrameGen' }
             if ($pr.mip)     { $argLine += " -MipDrop $mip" }
             if ($pr.buffers) { $argLine += " -CardBuffersMB $buffers" }
             if ($pr.windows) { $argLine += " -CardWindowsMB $windows" }
