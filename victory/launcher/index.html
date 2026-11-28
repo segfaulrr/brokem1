@@ -293,34 +293,7 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
 
 <main>
   <section class="wrap sheet" id="p-play" role="tabpanel" aria-labelledby="t-play">
-    <div class="grid3">
-      <article class="card lift">
-        <h3>Железо</h3>
-        <dl class="kv">
-          <dt>Видеокарта</dt><dd id="hw-gpu">—</dd>
-          <dt>Видеопамять</dt><dd id="hw-vram">—</dd>
-          <dt>Процессор</dt><dd id="hw-cpu">—</dd>
-          <dt>Потоков</dt><dd id="hw-cores">—</dd>
-          <dt>Оперативная память</dt><dd id="hw-ram">—</dd>
-        </dl>
-        <div class="meter"><i id="hw-bar" style="width:0%"></i></div>
-        <p style="margin:8px 0 0;font-size:12px;color:var(--muted)" id="hw-note">определяю железо…</p>
-      </article>
-
-      <article class="card lift hot">
-        <h3>Производительность</h3>
-        <div class="big" id="n-fps">—<small>кадр/с</small></div>
-        <canvas class="spark" id="spark" width="520" height="112" aria-label="График кадров"></canvas>
-        <dl class="kv" style="margin-top:6px">
-          <dt>Время кадра</dt><dd id="n-ms">—</dd>
-          <dt>Вызовов отрисовки</dt><dd id="n-draws">—</dd>
-          <dt>Состояние</dt><dd id="n-state">игра не запущена</dd>
-        </dl>
-      </article>
-
-    </div>
-
-    <article class="card sun" style="margin-top:16px">
+    <article class="card sun" style="width:100%;display:block;margin-bottom:16px">
       <h3>Пути</h3>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <button class="ghost" id="browse">Выбрать папку…</button>
@@ -350,6 +323,33 @@ canvas.spark { width:100%; height:56px; min-height:56px; display:block; }
       </div>
       <p id="detect-notes" style="margin:10px 0 0;font-size:12.5px;color:var(--muted)" hidden></p>
     </article>
+    <div class="grid3">
+      <article class="card lift">
+        <h3>Железо</h3>
+        <dl class="kv">
+          <dt>Видеокарта</dt><dd id="hw-gpu">—</dd>
+          <dt>Видеопамять</dt><dd id="hw-vram">—</dd>
+          <dt>Процессор</dt><dd id="hw-cpu">—</dd>
+          <dt>Потоков</dt><dd id="hw-cores">—</dd>
+          <dt>Оперативная память</dt><dd id="hw-ram">—</dd>
+        </dl>
+        <div class="meter"><i id="hw-bar" style="width:0%"></i></div>
+        <p style="margin:8px 0 0;font-size:12px;color:var(--muted)" id="hw-note">определяю железо…</p>
+      </article>
+
+      <article class="card lift hot">
+        <h3>Производительность</h3>
+        <div class="big" id="n-fps">—<small>кадр/с</small></div>
+        <canvas class="spark" id="spark" width="520" height="112" aria-label="График кадров"></canvas>
+        <dl class="kv" style="margin-top:6px">
+          <dt>Время кадра</dt><dd id="n-ms">—</dd>
+          <dt>Вызовов отрисовки</dt><dd id="n-draws">—</dd>
+          <dt>Состояние</dt><dd id="n-state">игра не запущена</dd>
+        </dl>
+      </article>
+
+    </div>
+
   </section>
 
   <section class="wrap sheet" id="p-set" role="tabpanel" aria-labelledby="t-set" hidden>
