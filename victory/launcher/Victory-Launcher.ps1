@@ -223,7 +223,7 @@ function Get-ScriptParams($path) {
         rt      = [bool]($head -match '\$RayTracing\b')
         build   = [bool]($head -match '\$Build\b')
         cpu     = [bool]($head -match '\$Cpu\b')
-        dlss    = [bool]($head -match '\$Dlss\b')
+        dlssopt = [bool]($head -match '\$Dlss\b')
         framegen = [bool]($head -match '\$FrameGen\b')
         quality = [bool]($head -match 'quality')
     }
@@ -356,7 +356,7 @@ function Start-Game($s) {
                 $tag = Find-CpuTag $s.root
                 if ($tag) { $argLine += " -Cpu $tag" }
             }
-            if ($pr.dlss -and $pr.quality -and $hw.streamline) { $argLine += ' -Dlss quality' }
+            if ($pr.dlssopt -and $pr.quality -and $hw.streamline) { $argLine += ' -Dlss quality' }
             if ($pr.framegen -and $fg) { $argLine += ' -FrameGen' }
             if ($pr.mip)     { $argLine += " -MipDrop $mip" }
             if ($pr.buffers) { $argLine += " -CardBuffersMB $buffers" }
