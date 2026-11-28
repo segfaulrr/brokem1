@@ -1,0 +1,333 @@
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 2540ca1..32ada0a 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -4966,6 +4966,7 @@ pub(crate) mod indirects;
+ pub(crate) mod refresh_fast;
+ mod font;
+ mod menu;
++mod ru;
+ mod panel;
+ mod place;
+ mod send;
+diff --git a/crates/victory-gpu/src/host/font.rs b/crates/victory-gpu/src/host/font.rs
+index 84dce4c..b804f79 100644
+--- a/crates/victory-gpu/src/host/font.rs
++++ b/crates/victory-gpu/src/host/font.rs
+@@ -64,6 +64,69 @@ pub(super) const fn glyph(c: u8) -> [u8; 7] {
+     }
+ }
+ 
++/// Seven rows of five dots for a character, so the settings menu can be written in
++/// Russian as well (`VICTORY_MENU_LANG=ru`): the capital Cyrillic letters, and [`glyph`]
++/// for everything ASCII. A letter whose shape Latin already has shares its dots.
++#[rustfmt::skip]
++pub(super) const fn glyph_char(c: char) -> [u8; 7] {
++    match c {
++        'А' => glyph(b'A'),
++        'Б' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b11110],
++        'В' => glyph(b'B'),
++        'Г' => [0b11111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000],
++        'Д' => [0b00111, 0b00101, 0b00101, 0b01001, 0b01001, 0b11111, 0b10001],
++        'Е' => glyph(b'E'),
++        // The two dots share the top row: seven rows leave no room above the letter.
++        'Ё' => [0b01010, 0b11111, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
++        'Ж' => [0b10101, 0b10101, 0b10101, 0b11111, 0b10101, 0b10101, 0b10101],
++        'З' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
++        'И' => [0b10001, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b10001],
++        // As with Ё, the breve shares the top row.
++        'Й' => [0b01010, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b10001],
++        'К' => glyph(b'K'),
++        'Л' => [0b00111, 0b00101, 0b00101, 0b00101, 0b01001, 0b01001, 0b10001],
++        'М' => glyph(b'M'),
++        'Н' => glyph(b'H'),
++        'О' => glyph(b'O'),
++        'П' => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001],
++        'Р' => glyph(b'P'),
++        'С' => glyph(b'C'),
++        'Т' => glyph(b'T'),
++        'У' => [0b10001, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
++        'Ф' => [0b00100, 0b01110, 0b10101, 0b10101, 0b10101, 0b01110, 0b00100],
++        'Х' => glyph(b'X'),
++        'Ц' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111, 0b00001],
++        'Ч' => [0b10001, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b00001],
++        'Ш' => [0b10101, 0b10101, 0b10101, 0b10101, 0b10101, 0b10101, 0b11111],
++        'Щ' => [0b10101, 0b10101, 0b10101, 0b10101, 0b10101, 0b11111, 0b00001],
++        'Ъ' => [0b11000, 0b01000, 0b01000, 0b01110, 0b01001, 0b01001, 0b01110],
++        'Ы' => [0b10001, 0b10001, 0b10001, 0b11101, 0b10101, 0b10101, 0b11101],
++        'Ь' => [0b10000, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b11110],
++        'Э' => [0b11110, 0b00001, 0b00001, 0b01111, 0b00001, 0b00001, 0b11110],
++        'Ю' => [0b10110, 0b10101, 0b10101, 0b11101, 0b10101, 0b10101, 0b10110],
++        'Я' => [0b01111, 0b10001, 0b10001, 0b01111, 0b00101, 0b01001, 0b10001],
++        // The lower case the menu's own text never uses, for a name typed by hand.
++        'а'..='я' | 'ё' => glyph_char(upper_cyrillic(c)),
++        _ if c.is_ascii() => glyph(c as u8),
++        _ => glyph(b'#'),
++    }
++}
++
++/// The capital of a lower-case Cyrillic letter; anything else unchanged.
++const fn upper_cyrillic(c: char) -> char {
++    match c {
++        'ё' => 'Ё',
++        'а'..='я' => {
++            // SAFETY of the cast: the range is inside the Cyrillic block.
++            match char::from_u32(c as u32 - 0x20) {
++                Some(up) => up,
++                None => c,
++            }
++        }
++        _ => c,
++    }
++}
++
+ /// The bytes of a black and a white pixel of a swap chain's format.
+ pub(super) fn colours(format: DXGI_FORMAT) -> Option<[&'static [u8]; 2]> {
+     Some(match format {
+diff --git a/crates/victory-gpu/src/host/menu.rs b/crates/victory-gpu/src/host/menu.rs
+index eea626f..20d879f 100644
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -33,6 +33,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+ 
+ use super::font::{colours, glyph};
++use super::ru;
+ use super::{Host, HostList, transition};
+ 
+ const GLYPH: (u32, u32) = (5, 7);
+@@ -395,23 +396,29 @@ const fn size(scale: u32) -> (u32, u32) {
+     ((COLUMNS * CELL.0 + 2 * RIM) * scale, (LINES * CELL.1 + 2 * RIM) * scale)
+ }
+ 
+-fn lit(lines: &[String], x: u32, y: u32) -> bool {
++/// The lines as characters, so a letter of more than one byte (`ru`) is one cell wide.
++fn cells(lines: &[String]) -> Vec<Vec<char>> {
++    lines.iter().map(|l| l.chars().collect()).collect()
++}
++
++fn lit(lines: &[Vec<char>], x: u32, y: u32) -> bool {
+     let (Some(x), Some(y)) = (x.checked_sub(RIM), y.checked_sub(RIM)) else {
+         return false;
+     };
+     if x % CELL.0 >= GLYPH.0 || y % CELL.1 >= GLYPH.1 || x / CELL.0 >= COLUMNS {
+         return false;
+     }
+-    let Some(&c) = lines.get((y / CELL.1) as usize).and_then(|l| l.as_bytes().get((x / CELL.0) as usize)) else {
++    let Some(&c) = lines.get((y / CELL.1) as usize).and_then(|l| l.get((x / CELL.0) as usize)) else {
+         return false;
+     };
+-    (glyph(c.to_ascii_uppercase())[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
++    (super::font::glyph_char(c.to_ascii_uppercase())[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
+ }
+ 
+ fn painted(lines: &[String], scale: u32, colours: [&[u8]; 2], pitch: usize) -> Vec<u8> {
+     let (width, height) = size(scale);
+     let bytes = colours[0].len();
+     let mut out = vec![0; pitch * height as usize];
++    let lines = &cells(lines);
+     for y in 0..height / scale {
+         let top = pitch * (y * scale) as usize;
+         for x in 0..width / scale {
+@@ -553,8 +560,8 @@ impl Menu {
+         let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
+         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
+         let mut out = vec![
+-            "SETTINGS                       F1 OR ESC CLOSES".to_owned(),
+-            "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT".to_owned(),
++            ru::say("SETTINGS                       F1 OR ESC CLOSES"),
++            ru::say("UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
+             String::new(),
+         ];
+         for &row in &rows[first..(first + ROWS).min(total)] {
+@@ -563,9 +570,9 @@ impl Menu {
+                 let value = &self.values[row];
+                 let shown = shown_value(item, value);
+                 let mark = if *value != self.started[row] { if live(item) { " *LIVE" } else { " *" } } else if live(item) { " LIVE" } else { "" };
+-                format!("{cursor} {:<27} < {shown} >{mark}", item.label)
++                format!("{cursor} {:<27} < {} >{mark}", ru::say(item.label), ru::say(&shown))
+             } else {
+-                format!("{cursor} {}", ACTIONS[row - ITEMS.len()])
++                format!("{cursor} {}", ru::say(ACTIONS[row - ITEMS.len()]))
+             };
+             out.push(line.chars().take(COLUMNS as usize).collect());
+         }
+@@ -593,31 +600,31 @@ impl Menu {
+         } else {
+             [""; 3]
+         };
+-        out.extend(about.iter().map(|l| (*l).to_owned()));
+-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
++        out.extend(about.iter().map(|l| ru::say(l)));
++        out.push(if self.note.is_empty() { ru::say("* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE") } else { self.note.clone() });
+         out.push(REPO.to_owned());
+         out
+     }
+ 
+     /// The list IMPORT SAVE opens, in the box's lines.
+     fn pick_lines(&self) -> Vec<String> {
+-        let mut out = vec![PICK_TITLE.to_owned(), PICK_HELP.to_owned(), String::new()];
++        let mut out = vec![ru::say(PICK_TITLE), ru::say(PICK_HELP), String::new()];
+         if self.imports.is_empty() {
+-            out.push(PICK_NONE.to_owned());
++            out.push(ru::say(PICK_NONE));
+         }
+         let rows = ROWS - (out.len() - 3);
+         let total = self.imports.len() + 1;
+         let first = self.import_at.saturating_sub(rows / 2).min(total.saturating_sub(rows));
+         for row in first..(first + rows).min(total) {
+             let cursor = if row == self.import_at { '>' } else { ' ' };
+-            let name = self.imports.get(row).map_or_else(|| PICK_BACK.to_owned(), |n| shown_name(n));
++            let name = self.imports.get(row).map_or_else(|| ru::say(PICK_BACK), |n| shown_name(n));
+             out.push(format!("{cursor} {name}").chars().take(COLUMNS as usize).collect());
+         }
+         while out.len() < 3 + ROWS {
+             out.push(String::new());
+         }
+         out.push(String::new());
+-        out.extend(ABOUT_PICK.iter().map(|l| (*l).to_owned()));
++        out.extend(ABOUT_PICK.iter().map(|l| ru::say(l)));
+         out.push(if self.note.is_empty() { format!("{} IN SAVES", self.imports.len()) } else { self.note.clone() });
+         out.push(REPO.to_owned());
+         out
+diff --git a/crates/victory-gpu/src/host/ru.rs b/crates/victory-gpu/src/host/ru.rs
+new file mode 100644
+index 0000000..7345785
+--- /dev/null
++++ b/crates/victory-gpu/src/host/ru.rs
+@@ -0,0 +1,135 @@
++//! (`VICTORY_MENU_LANG=ru`) The settings menu in Russian: a word for a word, looked up by
++//! the English text, so [`super::menu::ITEMS`] and the rest of `menu.rs` stay as they are
++//! and a line this table does not know is shown in English.
++//!
++//! Every letter here has to be one the dot font draws (`super::font::glyph_char`): capital
++//! Cyrillic, capital Latin, digits, and `. / - > < * : _ = ( ) + , ! ?`. A label is shown
++//! in a field of 27 and a line is cut at 60, which the tests below hold us to.
++
++/// Whether the menu is written in Russian.
++pub(super) fn on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("VICTORY_MENU_LANG").is_ok_and(|v| v.eq_ignore_ascii_case("ru")))
++}
++
++/// `text` in Russian, or `text` itself where the table has no word for it.
++pub(super) fn say(text: &str) -> String {
++    if !on() {
++        return text.to_owned();
++    }
++    for (en, ru) in TABLE {
++        if *en == text {
++            return (*ru).to_owned();
++        }
++    }
++    text.to_owned()
++}
++
++/// The English of the menu and its Russian.
++#[rustfmt::skip]
++pub(super) const TABLE: &[(&str, &str)] = &[
++    // The two lines at the top, and the note at the bottom.
++    ("SETTINGS                       F1 OR ESC CLOSES", "НАСТРОЙКИ                   F1 ИЛИ ESC ЗАКРЫТЬ"),
++    ("UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT", "ВВЕРХ/ВНИЗ ВЫБОР  ВЛЕВО/ВПРАВО МЕНЯТЬ  ENTER ОК"),
++    ("* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE", "* = ИЗМЕНЕНО: ПРИМЕНИТСЯ ПРИ ЗАПУСКЕ, LIVE СРАЗУ"),
++    // What each setting is called.
++    ("FRAME GENERATION", "ГЕНЕРАЦИЯ КАДРОВ"),
++    ("FRAME GEN TYPE", "ТИП ГЕНЕРАЦИИ"),
++    ("FRAME RATE CAP", "ПРЕДЕЛ ЧАСТОТЫ КАДРОВ"),
++    ("FPS AT THE TOP", "СЧЁТЧИК КАДРОВ СВЕРХУ"),
++    ("STATS PANEL (F3)", "ПАНЕЛЬ СТАТИСТИКИ (F3)"),
++    ("ALLOW TEARING", "РАЗРЕШИТЬ РАЗРЫВЫ"),
++    ("FULLSCREEN (NO BORDER)", "ПОЛНЫЙ ЭКРАН (БЕЗ РАМКИ)"),
++    ("MOUSE CAPTURE", "ЗАХВАТ МЫШИ"),
++    ("ENGLISH KEYBOARD", "АНГЛИЙСКАЯ РАСКЛАДКА"),
++    ("CONSOLE", "КОНСОЛЬ"),
++    ("SERIES X PICTURE", "КАРТИНКА SERIES X"),
++    ("SERIES S PICTURE", "КАРТИНКА SERIES S"),
++    ("DLSS MODEL", "МОДЕЛЬ DLSS"),
++    ("LIGHT ESTIMATE", "ОЦЕНКА ОСВЕЩЕНИЯ"),
++    ("REFLECTION ESTIMATE", "ОЦЕНКА ОТРАЖЕНИЙ"),
++    ("FOG CAP", "ПРЕДЕЛ ТУМАНА"),
++    ("RAY TRACING (SLOW, BROKEN)", "ТРАССИРОВКА (МЕДЛЕННО)"),
++    ("WATER LIGHT", "СВЕТ В ВОДЕ"),
++    ("HEAT HAZE AND DECAL DEFRAG", "МАРЕВО И ДЕФРАГ ДЕКАЛЕЙ"),
++    ("EARLY DEPTH TEST", "РАННЯЯ ПРОВЕРКА ГЛУБИНЫ"),
++    ("SKIP BIG COPY-BACKS", "БЕЗ БОЛЬШИХ КОПИЙ НАЗАД"),
++    ("SOFT VIEWS (NO CUT FREEZES)", "МЯГКИЕ ВИДЫ (НЕ ЗАМИРАЕТ)"),
++    ("TEXTURE NO WAIT", "ТЕКСТУРЫ БЕЗ ОЖИДАНИЯ"),
++    ("RELAY (SPEED, TRIANGLES)", "ЭСТАФЕТА (БЫСТРО, РИСКИ)"),
++    ("CARD STEPS", "ШАГИ НА КАРТЕ"),
++    ("INDIRECT BATCH", "ПАЧКА НЕПРЯМЫХ"),
++    ("CARD COMPARES FROM (KB)", "КАРТА СРАВНИВАЕТ ОТ (КБ)"),
++    ("CONSTANTS HEAP IN PLACE", "КУЧА КОНСТАНТ НА МЕСТЕ"),
++    ("THIN LISTS (HEADS MAY BE MISSING)", "ТОНКИЕ СПИСКИ (НЕТ ГОЛОВ)"),
++    ("JOIN PARTS", "СШИВАТЬ ЧАСТИ"),
++    ("ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", "АСИНХРОННАЯ ПОДАЧА"),
++    // The values a setting takes.
++    ("ON", "ВКЛ"),
++    ("OFF", "ВЫКЛ"),
++    ("0 OFF", "0 ВЫКЛ"),
++    ("1 (OFF)", "1 (ВЫКЛ)"),
++    ("ON IF SUPPORTED", "ВКЛ ЕСЛИ ЕСТЬ"),
++    ("AUTO", "АВТО"),
++    ("NONE", "НЕТ"),
++    ("DEFAULT", "ПО УМОЛЧАНИЮ"),
++    ("QUALITY", "КАЧЕСТВО"),
++    ("BALANCED", "БАЛАНС"),
++    ("PERFORMANCE", "ПРОИЗВОДИТЕЛЬНОСТЬ"),
++    ("DLAA (NATIVE)", "DLAA (РОДНОЕ)"),
++    ("6X (MOST)", "6X (МАКС)"),
++    ("FSR 3 (OLDER CARDS)", "FSR 3 (СТАРЫЕ КАРТЫ)"),
++    ("30 (THE GAME)", "30 (КАК В ИГРЕ)"),
++    ("SERIES S (FASTER)", "SERIES S (БЫСТРЕЕ)"),
++    ("1080P TO 1440P", "1080P В 1440P"),
++    ("1280X720 (THE GAME)", "1280X720 (КАК В ИГРЕ)"),
++    ("960X540 (FASTEST)", "960X540 (БЫСТРЕЕ)"),
++    ("LEFT OUT", "ВЫКЛЮЧЕНО"),
++    ("RUN (SLOWER, SMEARS)", "ВКЛ (МЕДЛЕННЕЕ)"),
++    // What the lines at the end do.
++    ("SAVE AND RESTART NOW", "СОХРАНИТЬ И ПЕРЕЗАПУСТИТЬ"),
++    ("SAVE FOR NEXT START", "СОХРАНИТЬ ДО ПЕРЕЗАПУСКА"),
++    ("PRELOAD SHADERS (RESTARTS THE GAME)", "ПРОГРЕВ ШЕЙДЕРОВ (ПЕРЕЗАПУСК ИГРЫ)"),
++    ("RESET ALL TO PLAY DEFAULTS", "СБРОСИТЬ ВСЁ К ИСХОДНОМУ"),
++    ("EXPORT SAVE (TO SAVES IN THE GAME FOLDER)", "ВЫГРУЗИТЬ СОХРАНЕНИЕ В ПАПКУ SAVES"),
++    ("IMPORT SAVE (PICK FROM SAVES)", "ЗАГРУЗИТЬ СОХРАНЕНИЕ ИЗ SAVES"),
++    ("CLOSE", "ЗАКРЫТЬ"),
++    // Importing a save.
++    ("IMPORT SAVE                       ESC GOES BACK", "ЗАГРУЗКА СОХРАНЕНИЯ             ESC НАЗАД"),
++    ("UP/DOWN PICK  ENTER TWICE IMPORTS IT", "ВВЕРХ/ВНИЗ ВЫБОР  ENTER ДВАЖДЫ ЗАГРУЗИТЬ"),
++    ("BACK TO THE SETTINGS", "НАЗАД К НАСТРОЙКАМ"),
++    ("ENTER AGAIN: IMPORT IT AND RESTART THE GAME", "ENTER ЕЩЁ РАЗ: ЗАГРУЗИТЬ И ПЕРЕЗАПУСТИТЬ"),
++    ("ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD", "ENTER ЕЩЁ РАЗ: СОХРАНИТЬ, ЗАКРЫТЬ И ПРОГРЕТЬ"),
++];
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Every Russian word is drawable, a label fits its field of 27 and a line fits 60.
++    #[test]
++    fn the_russian_is_drawable_and_fits() {
++        for (en, ru) in TABLE {
++            for c in ru.chars() {
++                assert_ne!(
++                    super::super::font::glyph_char(c),
++                    super::super::font::glyph('#' as u8),
++                    "{ru}: {c} has no dots"
++                );
++            }
++            let n = ru.chars().count();
++            assert!(n <= 60, "{ru} is {n} long, over the 60 of a line");
++            if en.chars().count() <= 27 {
++                assert!(n <= 27, "{ru} is {n} long, over the 27 of a label");
++            }
++        }
++    }
++
++    /// No English text is in the table twice, so a word cannot be looked up two ways.
++    #[test]
++    fn each_english_text_is_there_once() {
++        for (i, (en, _)) in TABLE.iter().enumerate() {
++            assert!(!TABLE[..i].iter().any(|(e, _)| e == en), "{en} is in the table twice");
++        }
++    }
++}
